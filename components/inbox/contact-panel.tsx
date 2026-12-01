@@ -8,6 +8,8 @@ import {
   Tag,
   User,
   Hash,
+  Plus,
+  Loader2,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
@@ -18,8 +20,6 @@ type Contact = Database["public"]["Tables"]["contacts"]["Row"];
 type TagRow = Database["public"]["Tables"]["tags"]["Row"];
 type CustomFieldDef =
   Database["public"]["Tables"]["custom_field_definitions"]["Row"];
-type CustomFieldValue =
-  Database["public"]["Tables"]["contact_custom_fields"]["Row"];
 
 interface ContactDetails {
   contact: Contact;
@@ -30,6 +30,15 @@ interface ContactDetails {
     platform_username: string | null;
   }[];
 }
+
+const TAG_COLOR_PRESETS = [
+  "#3b82f6",
+  "#10b981",
+  "#f59e0b",
+  "#ef4444",
+  "#8b5cf6",
+  "#ec4899",
+];
 
 function formatDate(dateStr: string | null): string {
   if (!dateStr) return "Never";
@@ -45,20 +54,32 @@ function formatDate(dateStr: string | null): string {
 export function ContactPanel({
   contactId,
   workspaceId,
+  workspaceTags = [],
+  onTagsUpdated,
   onClose,
 }: {
   contactId: string | null;
   workspaceId: string;
+  workspaceTags?: TagRow[];
+  onTagsUpdated?: (contactId: string, tags: TagRow[]) => void;
   onClose: () => void;
 }) {
   const [loadedDetails, setDetails] = useState<ContactDetails | null>(null);
   const [loading, setLoading] = useState(false);
+  const [showTagPicker, setShowTagPicker] = useState(false);
+  const [tagInput, setTagInput] = useState("");
+  const [tagColor, setTagColor] = useState(TAG_COLOR_PRESETS[0]);
+  const [savingTag, setSavingTag] = useState(false);
+  const [tagError, setTagError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!contactId) return;
 
     async function loadContact() {
       setLoading(true);
+      setShowTagPicker(false);
+      setTagInput("");
+      setTagError(null);
       const supabase = createClient();
 
       const [contactRes, tagsRes, fieldsRes, channelsRes] = await Promise.all([
@@ -112,6 +133,72 @@ export function ContactPanel({
 
   const details =
     loadedDetails?.contact.id === contactId ? loadedDetails : null;
+
+  async function handleAddTag(payload: { tagId?: string; tagName?: string }) {
+    if (!contactId || !details) return;
+    setSavingTag(true);
+    setTagError(null);
+    try {
+      const res = await fetch(`/api/v1/contacts/${contactId}/tags`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...payload,
+          color: tagColor,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTagError(data.error || "Tag нэмэхэд алдаа гарлаа");
+        return;
+      }
+      const addedTag = data.tag as TagRow | undefined;
+      if (addedTag) {
+        const alreadyHas = details.tags.some((t) => t.id === addedTag.id);
+        const updatedTags = alreadyHas
+          ? details.tags
+          : [...details.tags, addedTag];
+        setDetails({ ...details, tags: updatedTags });
+        onTagsUpdated?.(contactId, updatedTags);
+      }
+      setTagInput("");
+      setShowTagPicker(false);
+    } catch {
+      setTagError("Сервертэй холбогдож чадсангүй");
+    } finally {
+      setSavingTag(false);
+    }
+  }
+
+  async function handleRemoveTag(tagId: string) {
+    if (!contactId || !details) return;
+    const prevTags = details.tags;
+    const nextTags = prevTags.filter((t) => t.id !== tagId);
+    setDetails({ ...details, tags: nextTags });
+    onTagsUpdated?.(contactId, nextTags);
+
+    try {
+      const res = await fetch(
+        `/api/v1/contacts/${contactId}/tags?tagId=${encodeURIComponent(tagId)}`,
+        { method: "DELETE" }
+      );
+      if (!res.ok) {
+        setDetails({ ...details, tags: prevTags });
+        onTagsUpdated?.(contactId, prevTags);
+      }
+    } catch {
+      setDetails({ ...details, tags: prevTags });
+      onTagsUpdated?.(contactId, prevTags);
+    }
+  }
+
+  const assignedIds = new Set(details?.tags.map((t) => t.id) ?? []);
+  const availableTags = workspaceTags.filter(
+    (t) =>
+      !assignedIds.has(t.id) &&
+      (!tagInput.trim() ||
+        t.name.toLowerCase().includes(tagInput.trim().toLowerCase()))
+  );
 
   return (
     <div className="flex h-full w-80 flex-col border-l border-border bg-background">
@@ -233,16 +320,27 @@ export function ContactPanel({
 
             {/* Tags */}
             <div>
-              <h4 className="flex items-center gap-1.5 text-xs font-medium uppercase text-muted-foreground">
-                <Tag className="h-3 w-3" />
-                Tags
-              </h4>
+              <div className="flex items-center justify-between">
+                <h4 className="flex items-center gap-1.5 text-xs font-medium uppercase text-muted-foreground">
+                  <Tag className="h-3 w-3" />
+                  Tags
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => setShowTagPicker((prev) => !prev)}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-primary hover:bg-primary/10 transition-colors"
+                >
+                  <Plus className="h-3 w-3" />
+                  Tag нэмэх
+                </button>
+              </div>
+
               {details.tags.length > 0 ? (
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {details.tags.map((tag) => (
                     <span
                       key={tag.id}
-                      className="inline-flex items-center rounded-full border border-border px-2 py-0.5 text-xs"
+                      className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs"
                       style={
                         tag.color
                           ? {
@@ -254,11 +352,96 @@ export function ContactPanel({
                       }
                     >
                       {tag.name}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveTag(tag.id)}
+                        className="rounded-full p-0.5 hover:bg-black/10 dark:hover:bg-white/10"
+                        aria-label={`Remove ${tag.name}`}
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
                     </span>
                   ))}
                 </div>
               ) : (
-                <p className="mt-1 text-xs text-muted-foreground">No tags</p>
+                <p className="mt-1.5 text-xs text-muted-foreground">Tag байхгүй</p>
+              )}
+
+              {showTagPicker && (
+                <div className="mt-2.5 space-y-2 rounded-lg border border-border bg-muted/40 p-2.5">
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={tagInput}
+                      onChange={(e) => setTagInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && tagInput.trim()) {
+                          e.preventDefault();
+                          handleAddTag({ tagName: tagInput.trim() });
+                        }
+                      }}
+                      placeholder="Шинэ эсвэл бэлэн tag..."
+                      className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingTag || !tagInput.trim()}
+                      onClick={() => handleAddTag({ tagName: tagInput.trim() })}
+                      className="inline-flex items-center rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                    >
+                      {savingTag ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        "Нэмэх"
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Color selector for new tags */}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] text-muted-foreground">Өнгө:</span>
+                    {TAG_COLOR_PRESETS.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setTagColor(c)}
+                        className={cn(
+                          "h-3.5 w-3.5 rounded-full border transition-transform",
+                          tagColor === c
+                            ? "scale-125 border-foreground"
+                            : "border-transparent"
+                        )}
+                        style={{ backgroundColor: c }}
+                        aria-label={`Color ${c}`}
+                      />
+                    ))}
+                  </div>
+
+                  {/* Existing workspace tags */}
+                  {availableTags.length > 0 && (
+                    <div className="flex max-h-28 flex-wrap gap-1 overflow-y-auto pt-1">
+                      {availableTags.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          disabled={savingTag}
+                          onClick={() => handleAddTag({ tagId: t.id })}
+                          className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2 py-0.5 text-[11px] hover:bg-accent"
+                        >
+                          <span
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{ backgroundColor: t.color || "#3b82f6" }}
+                          />
+                          {t.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {tagError && (
+                    <p className="text-[11px] text-destructive">{tagError}</p>
+                  )}
+                </div>
               )}
             </div>
 

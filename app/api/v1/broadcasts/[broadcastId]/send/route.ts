@@ -23,6 +23,7 @@ export interface SegmentFilter {
   combinator: "and" | "or";
   groups: SegmentGroup[];
   productTargeting?: ProductTargeting;
+  contactIds?: string[];
 }
 
 /**
@@ -231,8 +232,9 @@ export async function resolveContacts(
     productContactIds = new Set(res.contactIds);
   }
 
-  // No filter and no product targeting = all subscribed contacts
-  if (!filter?.groups?.length && !productContactIds) {
+  // No filter, no explicit contactIds, and no product targeting = all subscribed contacts
+  const hasExplicitContacts = Array.isArray(filter?.contactIds) && filter.contactIds.length > 0;
+  if (!filter?.groups?.length && !productContactIds && !hasExplicitContacts) {
     const { data } = await supabase
       .from("contacts")
       .select("id")
@@ -254,13 +256,19 @@ export async function resolveContacts(
 
   let baseIds = new Set(allContacts.map((c) => c.id));
 
+  // Intersect with explicit contactIds (e.g. from Inbox AI filter) if provided
+  if (hasExplicitContacts) {
+    baseIds = intersectSets([baseIds, new Set(filter!.contactIds!)]);
+    if (baseIds.size === 0) return [];
+  }
+
   // Intersect with product targeting if active
   if (productContactIds !== null) {
     baseIds = intersectSets([baseIds, productContactIds]);
     if (baseIds.size === 0) return [];
   }
 
-  // If no additional rule groups, return the product targeting matches
+  // If no additional rule groups, return the matched contacts
   if (!filter?.groups?.length) {
     return Array.from(baseIds);
   }

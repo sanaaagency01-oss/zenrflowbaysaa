@@ -1,15 +1,25 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { Search, MessageSquare } from "lucide-react";
+import { Search, MessageSquare, Sparkles, Tag } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 import { PlatformIcon } from "@/components/platform-icon";
-import type { Database, Platform, ConversationStatus } from "@/lib/types/database";
+import type { Database, ConversationStatus } from "@/lib/types/database";
 
-type Conversation = Database["public"]["Tables"]["conversations"]["Row"] & {
-  contacts: Database["public"]["Tables"]["contacts"]["Row"] | null;
-};
+type TagRow = Database["public"]["Tables"]["tags"]["Row"];
+
+export type ConversationWithContactTags =
+  Database["public"]["Tables"]["conversations"]["Row"] & {
+    contacts:
+      | (Database["public"]["Tables"]["contacts"]["Row"] & {
+          contact_tags?: {
+            tag_id: string;
+            tags: TagRow | null;
+          }[];
+        })
+      | null;
+  };
 
 function formatTime(dateStr: string | null): string {
   if (!dateStr) return "";
@@ -30,18 +40,23 @@ function formatTime(dateStr: string | null): string {
 
 export function ConversationList({
   conversations: initialConversations,
+  tags = [],
   workspaceId,
   selectedId,
   onSelect,
+  onOpenAiBroadcast,
 }: {
-  conversations: Conversation[];
+  conversations: ConversationWithContactTags[];
+  tags?: TagRow[];
   workspaceId: string;
   selectedId: string | null;
-  onSelect: (conversation: Conversation) => void;
+  onSelect: (conversation: ConversationWithContactTags) => void;
+  onOpenAiBroadcast?: () => void;
 }) {
   const [conversations, setConversations] = useState(initialConversations);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<ConversationStatus | "all">("open");
+  const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
   // Relative timestamps depend on the client's clock/locale, which differ from the
   // server's during SSR and trigger a hydration mismatch (React #418, which crashes
   // the inbox in production). Defer time rendering until after mount so the server
@@ -81,14 +96,17 @@ export function ConversationList({
             );
           } else if (payload.eventType === "INSERT") {
             const inserted = payload.new as Database["public"]["Tables"]["conversations"]["Row"];
-            // Fetch full conversation with contact
+            // Fetch full conversation with contact & tags
             const { data } = await supabase
               .from("conversations")
-              .select("*, contacts(*)")
+              .select("*, contacts(*, contact_tags(tag_id, tags(*)))")
               .eq("id", inserted.id)
               .single();
             if (data) {
-              setConversations((prev) => [data as Conversation, ...prev]);
+              setConversations((prev) => [
+                data as unknown as ConversationWithContactTags,
+                ...prev,
+              ]);
             }
           }
         }
@@ -102,6 +120,12 @@ export function ConversationList({
 
   const filtered = conversations.filter((c) => {
     if (statusFilter !== "all" && c.status !== statusFilter) return false;
+    if (selectedTagId) {
+      const hasTag = c.contacts?.contact_tags?.some(
+        (ct) => ct.tag_id === selectedTagId
+      );
+      if (!hasTag) return false;
+    }
     if (search) {
       const name = c.contacts?.display_name?.toLowerCase() ?? "";
       const preview = c.last_message_preview?.toLowerCase() ?? "";
@@ -115,14 +139,27 @@ export function ConversationList({
     <div className="flex h-full flex-col border-r border-border bg-background">
       {/* Header */}
       <div className="flex h-14 items-center justify-between border-b border-border px-4">
-        <h2 className="text-sm font-semibold">Inbox</h2>
-        <span className="text-xs text-muted-foreground">
-          {filtered.length} conversation{filtered.length !== 1 ? "s" : ""}
-        </span>
+        <div className="flex items-center gap-2">
+          <h2 className="text-sm font-semibold">Inbox</h2>
+          <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+            {filtered.length}
+          </span>
+        </div>
+        {onOpenAiBroadcast && (
+          <button
+            type="button"
+            onClick={onOpenAiBroadcast}
+            className="inline-flex items-center gap-1 rounded-lg bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/20 transition-colors"
+            title="AI-аар шүүж Broadcast илгээх"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            AI Broadcast
+          </button>
+        )}
       </div>
 
       {/* Search */}
-      <div className="p-3">
+      <div className="p-3 pb-2">
         <div className="relative">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <input
@@ -153,6 +190,50 @@ export function ConversationList({
         ))}
       </div>
 
+      {/* Tag filter */}
+      {tags.length > 0 && (
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-border px-3 pb-2">
+          <Tag className="h-3 w-3 shrink-0 text-muted-foreground" />
+          <button
+            type="button"
+            onClick={() => setSelectedTagId(null)}
+            className={cn(
+              "shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors",
+              selectedTagId === null
+                ? "bg-primary text-primary-foreground"
+                : "bg-muted text-muted-foreground hover:bg-accent"
+            )}
+          >
+            All
+          </button>
+          {tags.map((tag) => (
+            <button
+              key={tag.id}
+              type="button"
+              onClick={() =>
+                setSelectedTagId(selectedTagId === tag.id ? null : tag.id)
+              }
+              className={cn(
+                "shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors",
+                selectedTagId === tag.id
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-muted text-muted-foreground hover:bg-accent"
+              )}
+              style={
+                tag.color && selectedTagId !== tag.id
+                  ? {
+                      backgroundColor: `${tag.color}20`,
+                      color: tag.color,
+                    }
+                  : undefined
+              }
+            >
+              {tag.name}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Conversation list */}
       <div className="flex-1 overflow-y-auto">
         {filtered.length === 0 ? (
@@ -161,63 +242,94 @@ export function ConversationList({
             <p className="mt-2 text-sm text-muted-foreground">No conversations found</p>
           </div>
         ) : (
-          filtered.map((conversation) => (
-            <button
-              key={conversation.id}
-              onClick={() => onSelect(conversation)}
-              className={cn(
-                "flex w-full items-start gap-3 border-b border-border p-3 text-left transition-colors hover:bg-accent/50",
-                selectedId === conversation.id && "bg-accent"
-              )}
-            >
-              {/* Avatar with platform badge */}
-              <div className="relative flex-shrink-0">
-                {conversation.contacts?.avatar_url ? (
-                  <img
-                    src={conversation.contacts.avatar_url}
-                    alt=""
-                    className="h-10 w-10 rounded-full object-cover"
-                  />
-                ) : (
-                  <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted text-sm font-medium">
-                    {conversation.contacts?.display_name?.[0]?.toUpperCase() ?? "?"}
-                  </div>
-                )}
-                <div className="absolute -bottom-0.5 -right-0.5 flex h-4.5 w-4.5 items-center justify-center rounded-full border-2 border-background bg-background">
-                  <PlatformIcon
-                    platform={conversation.platform}
-                    className="h-3 w-3"
-                    size={12}
-                  />
-                </div>
-              </div>
+          filtered.map((conversation) => {
+            const contactTags = (conversation.contacts?.contact_tags ?? [])
+              .map((ct) => ct.tags)
+              .filter(Boolean) as TagRow[];
 
-              {/* Content */}
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between">
-                  <p className="truncate text-sm font-medium">
-                    {conversation.contacts?.display_name ?? "Unknown"}
-                  </p>
-                  <span
-                    suppressHydrationWarning
-                    className="flex-shrink-0 text-[11px] text-muted-foreground"
-                  >
-                    {mounted ? formatTime(conversation.last_message_at) : ""}
-                  </span>
+            return (
+              <button
+                key={conversation.id}
+                onClick={() => onSelect(conversation)}
+                className={cn(
+                  "flex w-full items-start gap-3 border-b border-border p-3 text-left transition-colors hover:bg-accent/50",
+                  selectedId === conversation.id && "bg-accent"
+                )}
+              >
+                {/* Avatar with platform badge */}
+                <div className="relative flex-shrink-0">
+                  {conversation.contacts?.avatar_url ? (
+                    <img
+                      src={conversation.contacts.avatar_url}
+                      alt=""
+                      className="h-10 w-10 rounded-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted text-sm font-medium">
+                      {conversation.contacts?.display_name?.[0]?.toUpperCase() ?? "?"}
+                    </div>
+                  )}
+                  <div className="absolute -bottom-0.5 -right-0.5 flex h-4.5 w-4.5 items-center justify-center rounded-full border-2 border-background bg-background">
+                    <PlatformIcon
+                      platform={conversation.platform}
+                      className="h-3 w-3"
+                      size={12}
+                    />
+                  </div>
                 </div>
-                <div className="flex items-center justify-between">
-                  <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                    {conversation.last_message_preview ?? "No messages yet"}
-                  </p>
-                  {conversation.unread_count > 0 && (
-                    <span className="ml-2 flex h-5 min-w-5 flex-shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-bold text-primary-foreground">
-                      {conversation.unread_count}
+
+                {/* Content */}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between">
+                    <p className="truncate text-sm font-medium">
+                      {conversation.contacts?.display_name ?? "Unknown"}
+                    </p>
+                    <span
+                      suppressHydrationWarning
+                      className="flex-shrink-0 text-[11px] text-muted-foreground"
+                    >
+                      {mounted ? formatTime(conversation.last_message_at) : ""}
                     </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                      {conversation.last_message_preview ?? "No messages yet"}
+                    </p>
+                    {conversation.unread_count > 0 && (
+                      <span className="ml-2 flex h-5 min-w-5 flex-shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-bold text-primary-foreground">
+                        {conversation.unread_count}
+                      </span>
+                    )}
+                  </div>
+                  {contactTags.length > 0 && (
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {contactTags.slice(0, 2).map((tag) => (
+                        <span
+                          key={tag.id}
+                          className="rounded-full px-1.5 py-0.2 text-[10px] font-medium"
+                          style={
+                            tag.color
+                              ? {
+                                  backgroundColor: `${tag.color}20`,
+                                  color: tag.color,
+                                }
+                              : undefined
+                          }
+                        >
+                          {tag.name}
+                        </span>
+                      ))}
+                      {contactTags.length > 2 && (
+                        <span className="text-[10px] text-muted-foreground">
+                          +{contactTags.length - 2}
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
-              </div>
-            </button>
-          ))
+              </button>
+            );
+          })
         )}
       </div>
     </div>

@@ -3,32 +3,49 @@
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { MessageSquare, RefreshCw, User } from "lucide-react";
-import { ConversationList } from "@/components/inbox/conversation-list";
+import {
+  ConversationList,
+  type ConversationWithContactTags,
+} from "@/components/inbox/conversation-list";
 import { MessageThread } from "@/components/inbox/message-thread";
 import { ContactPanel } from "@/components/inbox/contact-panel";
+import { AiBroadcastModal } from "@/components/inbox/ai-broadcast-modal";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 import type { Database } from "@/lib/types/database";
 
-type Conversation = Database["public"]["Tables"]["conversations"]["Row"] & {
-  contacts: Database["public"]["Tables"]["contacts"]["Row"] | null;
-};
+export type InboxConversation = ConversationWithContactTags;
+type TagRow = Database["public"]["Tables"]["tags"]["Row"];
 type Message = Database["public"]["Tables"]["messages"]["Row"];
 
 export function InboxView({
-  conversations,
+  conversations: initialConversations,
+  tags: initialTags = [],
   workspaceId,
 }: {
-  conversations: Conversation[];
+  conversations: InboxConversation[];
+  tags?: TagRow[];
   workspaceId: string;
 }) {
   const router = useRouter();
-  const [selected, setSelected] = useState<Conversation | null>(null);
+  const [conversations, setConversations] =
+    useState<InboxConversation[]>(initialConversations);
+  const [workspaceTags, setWorkspaceTags] = useState<TagRow[]>(initialTags);
+  const [selected, setSelected] = useState<InboxConversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [showContactPanel, setShowContactPanel] = useState(true);
+  const [showAiBroadcast, setShowAiBroadcast] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setConversations(initialConversations);
+  }, [initialConversations]);
+
+  useEffect(() => {
+    setWorkspaceTags(initialTags);
+  }, [initialTags]);
 
   // Imports conversations that already exist in Zernio (e.g. from before the
   // webhook was registered), then refreshes the server-rendered list.
@@ -50,10 +67,39 @@ export function InboxView({
     }
   }
 
-  // Keep selected conversation in sync when conversation list updates
-  const handleSelect = useCallback((c: Conversation) => {
+  const handleSelect = useCallback((c: InboxConversation) => {
     setSelected(c);
   }, []);
+
+  const handleTagsUpdated = useCallback(
+    (contactId: string, updatedTags: TagRow[]) => {
+      // Update conversations state so badges & tag filter update immediately
+      setConversations((prev) =>
+        prev.map((conv) => {
+          if (conv.contact_id !== contactId || !conv.contacts) return conv;
+          return {
+            ...conv,
+            contacts: {
+              ...conv.contacts,
+              contact_tags: updatedTags.map((t) => ({
+                tag_id: t.id,
+                tags: t,
+              })),
+            },
+          };
+        })
+      );
+
+      // Add any newly created tags to workspaceTags
+      setWorkspaceTags((prev) => {
+        const existingIds = new Set(prev.map((t) => t.id));
+        const newOnes = updatedTags.filter((t) => !existingIds.has(t.id));
+        if (newOnes.length === 0) return prev;
+        return [...prev, ...newOnes].sort((a, b) => a.name.localeCompare(b.name));
+      });
+    },
+    []
+  );
 
   // Load messages when a conversation is selected
   useEffect(() => {
@@ -101,9 +147,11 @@ export function InboxView({
       <div className="w-80 flex-shrink-0">
         <ConversationList
           conversations={conversations}
+          tags={workspaceTags}
           workspaceId={workspaceId}
           selectedId={selected?.id ?? null}
           onSelect={handleSelect}
+          onOpenAiBroadcast={() => setShowAiBroadcast(true)}
         />
       </div>
 
@@ -163,9 +211,18 @@ export function InboxView({
         <ContactPanel
           contactId={selected.contact_id}
           workspaceId={workspaceId}
+          workspaceTags={workspaceTags}
+          onTagsUpdated={handleTagsUpdated}
           onClose={() => setShowContactPanel(false)}
         />
       )}
+
+      {/* AI Filter & Broadcast Modal */}
+      <AiBroadcastModal
+        open={showAiBroadcast}
+        onClose={() => setShowAiBroadcast(false)}
+        onTagsAdded={() => router.refresh()}
+      />
     </div>
   );
 }

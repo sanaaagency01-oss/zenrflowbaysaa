@@ -1,19 +1,35 @@
 import { getWorkspace } from "@/lib/workspace";
-import { InboxView } from "./inbox-view";
+import { InboxView, type InboxConversation } from "./inbox-view";
 
 export default async function InboxPage() {
   const { workspace, supabase } = await getWorkspace();
 
-  const { data: conversations } = await supabase
-    .from("conversations")
-    .select("*, contacts(*)")
+  const conversations: InboxConversation[] = [];
+  const PAGE_SIZE = 1000;
+
+  for (let offset = 0; offset < 10000; offset += PAGE_SIZE) {
+    const { data } = await supabase
+      .from("conversations")
+      .select("*, contacts(*, contact_tags(tag_id, tags(*)))")
+      .eq("workspace_id", workspace.id)
+      .order("last_message_at", { ascending: false, nullsFirst: false })
+      .range(offset, offset + PAGE_SIZE - 1);
+
+    if (!data || data.length === 0) break;
+    conversations.push(...(data as unknown as InboxConversation[]));
+    if (data.length < PAGE_SIZE) break;
+  }
+
+  const { data: tags } = await supabase
+    .from("tags")
+    .select("*")
     .eq("workspace_id", workspace.id)
-    .order("last_message_at", { ascending: false, nullsFirst: false })
-    .limit(50);
+    .order("name");
 
   return (
     <InboxView
-      conversations={conversations ?? []}
+      conversations={conversations}
+      tags={tags ?? []}
       workspaceId={workspace.id}
     />
   );
