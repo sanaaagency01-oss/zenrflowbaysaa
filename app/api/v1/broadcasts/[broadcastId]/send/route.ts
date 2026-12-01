@@ -1,6 +1,7 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { scheduleBroadcastDelivery } from "@/lib/scheduler";
+import { processBroadcastNow } from "@/lib/broadcast-delivery";
 import {
   resolveProductAudience,
   type ProductTargeting,
@@ -199,8 +200,9 @@ export async function POST(
     );
   }
 
-  // Schedule delivery
+  // Schedule delivery jobs as safety net, and immediately process in background via after()
   await scheduleBroadcastDelivery(serviceClient, broadcastId, recipientIds);
+  after(() => processBroadcastNow(serviceClient, broadcastId, recipientIds));
 
   return NextResponse.json({
     broadcastId,
