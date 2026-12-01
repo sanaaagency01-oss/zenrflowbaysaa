@@ -11,6 +11,7 @@ export interface MatchedInboxContact {
   channelId: string;
   reason: string;
   lastInteractionAt: string | null;
+  within24h: boolean;
 }
 
 export interface InboxAiFilterResult {
@@ -28,8 +29,22 @@ export interface ConversationSnippet {
   platform: string;
   channelId: string;
   lastInteractionAt: string | null;
+  within24h: boolean;
   tags: string[];
   texts: string[];
+}
+
+const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+
+export function isWithin24hWindow(
+  platform: string,
+  lastTimestamp: string | null | undefined
+): boolean {
+  if (platform === "telegram") return true;
+  if (!lastTimestamp) return false;
+  const ms = new Date(lastTimestamp).getTime();
+  if (Number.isNaN(ms)) return false;
+  return Date.now() - ms <= TWENTY_FOUR_HOURS_MS;
 }
 
 const STOP_WORDS = new Set([
@@ -167,6 +182,7 @@ export function matchSnippetsByKeywords(
         channelId: item.channelId,
         reason: matchedText,
         lastInteractionAt: item.lastInteractionAt,
+        within24h: item.within24h,
       });
     }
   }
@@ -293,6 +309,7 @@ export async function filterConversationsWithAi(
   // 3. Fetch recent messages for these conversations
   const convIds = conversations.map((c) => c.id);
   const messagesByConv = new Map<string, string[]>();
+  const lastInboundByConv = new Map<string, string>();
 
   for (let i = 0; i < convIds.length; i += 200) {
     const chunk = convIds.slice(i, i + 200);
@@ -304,6 +321,9 @@ export async function filterConversationsWithAi(
       .limit(2000);
 
     for (const m of msgs ?? []) {
+      if (m.direction === "inbound" && !lastInboundByConv.has(m.conversation_id)) {
+        lastInboundByConv.set(m.conversation_id, m.created_at);
+      }
       if (!m.text) continue;
       const list = messagesByConv.get(m.conversation_id) ?? [];
       if (list.length < 10) {
@@ -331,6 +351,10 @@ export async function filterConversationsWithAi(
       .map((ct) => ct.tags?.name)
       .filter((n): n is string => Boolean(n));
 
+    const lastInboundOrMsg =
+      lastInboundByConv.get(conv.id) ?? conv.last_message_at;
+    const within24h = isWithin24hWindow(conv.platform, lastInboundOrMsg);
+
     if (!existing) {
       snippetByContact.set(contact.id, {
         contactId: contact.id,
@@ -340,11 +364,13 @@ export async function filterConversationsWithAi(
         platform: conv.platform,
         channelId: conv.channel_id,
         lastInteractionAt: conv.last_message_at,
+        within24h,
         tags,
         texts,
       });
     } else {
       existing.texts.push(...texts);
+      if (within24h) existing.within24h = true;
     }
   }
 
@@ -377,6 +403,7 @@ export async function filterConversationsWithAi(
             channelId: s.channelId,
             reason,
             lastInteractionAt: s.lastInteractionAt,
+            within24h: s.within24h,
           });
         }
       }

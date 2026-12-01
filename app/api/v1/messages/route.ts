@@ -255,8 +255,9 @@ export async function POST(request: NextRequest) {
     );
   } catch (error) {
     console.error("Failed to send message via Zernio API:", error);
+    const errMsg = error instanceof Error ? error.message : String(error);
     return NextResponse.json(
-      { error: `Failed to send message: ${error}` },
+      { error: errMsg || "Failed to send message" },
       { status: 500 }
     );
   }

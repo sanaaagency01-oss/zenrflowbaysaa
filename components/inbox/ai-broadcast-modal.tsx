@@ -118,6 +118,17 @@ export function AiBroadcastModal({
     }
   }
 
+  function selectOnly24h() {
+    if (!matches) return;
+    setSelectedIds(
+      new Set(matches.filter((m) => m.within24h).map((m) => m.contactId))
+    );
+  }
+
+  const active24hCount = matches
+    ? matches.filter((m) => m.within24h).length
+    : 0;
+
   async function handleBulkTag() {
     const cleanTag = bulkTagName.trim();
     if (!cleanTag || selectedIds.size === 0) return;
@@ -314,17 +325,37 @@ export function AiBroadcastModal({
                   </span>
                 </div>
                 {matches.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={toggleAll}
-                    className="text-xs font-medium text-primary hover:underline"
-                  >
-                    {selectedIds.size === matches.length
-                      ? "Бүгдийг болиулах"
-                      : "Бүгдийг сонгох"}
-                  </button>
+                  <div className="flex items-center gap-3">
+                    {active24hCount > 0 && active24hCount < matches.length && (
+                      <button
+                        type="button"
+                        onClick={selectOnly24h}
+                        className="text-xs font-medium text-green-600 hover:underline"
+                      >
+                        Зөвхөн 24ц доторх ({active24hCount})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={toggleAll}
+                      className="text-xs font-medium text-primary hover:underline"
+                    >
+                      {selectedIds.size === matches.length
+                        ? "Бүгдийг болиулах"
+                        : "Бүгдийг сонгох"}
+                    </button>
+                  </div>
                 )}
               </div>
+
+              {matches.length > 0 && active24hCount < matches.length && (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Meta (Facebook / Instagram) нь зөвхөн сүүлийн 24 цагт мессеж бичсэн хүнд л DM илгээхийг зөвшөөрдөг. Олдсон {matches.length} хүнээс <strong>{active24hCount}</strong> нь 24ц дотор, <strong>{matches.length - active24hCount}</strong> нь 24ц хэтэрсэн байна.
+                  </span>
+                </div>
+              )}
 
               {matches.length === 0 ? (
                 <p className="py-4 text-center text-xs text-muted-foreground">
@@ -345,14 +376,30 @@ export function AiBroadcastModal({
                           className="mt-1 h-4 w-4 rounded border-input"
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <PlatformIcon
-                              platform={m.platform as Platform}
-                              className="h-3.5 w-3.5 shrink-0"
-                              size={14}
-                            />
-                            <span className="truncate text-sm font-medium">
-                              {m.displayName}
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <PlatformIcon
+                                platform={m.platform as Platform}
+                                className="h-3.5 w-3.5 shrink-0"
+                                size={14}
+                              />
+                              <span className="truncate text-sm font-medium">
+                                {m.displayName}
+                              </span>
+                            </div>
+                            <span
+                              className={cn(
+                                "shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium",
+                                m.within24h
+                                  ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"
+                                  : "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
+                              )}
+                            >
+                              {m.platform === "telegram"
+                                ? "Telegram"
+                                : m.within24h
+                                ? "24ц дотор"
+                                : "24ц хэтэрсэн"}
                             </span>
                           </div>
                           <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
