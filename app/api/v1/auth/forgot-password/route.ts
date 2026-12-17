@@ -15,13 +15,29 @@ export async function POST(request: NextRequest) {
 
     const supabase = await createClient();
 
-    // Determine redirect origin: prioritize incoming origin or NEXT_PUBLIC_APP_URL
+    // Redirect origin must be the exact host the user is on: the PKCE code
+    // verifier cookie is set for this host, and Supabase only honours
+    // redirectTo values on its allow-list. Prefer forwarded headers (reliable
+    // behind Vercel's proxy), then Origin, then NEXT_PUBLIC_APP_URL.
+    const forwardedHost = request.headers
+      .get("x-forwarded-host")
+      ?.split(",")[0]
+      .trim();
+    const forwardedProto =
+      request.headers.get("x-forwarded-proto")?.split(",")[0].trim() ||
+      "https";
+    const hostOrigin = forwardedHost
+      ? `${forwardedProto}://${forwardedHost}`
+      : null;
     const headerOrigin = request.headers.get("origin");
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "");
+    const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, "");
+    const isLocal = (u: string | null) =>
+      !!u && /localhost|127\.0\.0\.1/.test(u);
     const origin =
-      headerOrigin && !headerOrigin.includes("localhost")
-        ? headerOrigin
-        : appUrl || headerOrigin || "http://localhost:3000";
+      [hostOrigin, headerOrigin, appUrl].find((u) => u && !isLocal(u)) ||
+      headerOrigin ||
+      appUrl ||
+      request.nextUrl.origin;
 
     const redirectTo = `${origin}/auth/callback?next=/reset-password`;
 
